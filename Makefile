@@ -1,13 +1,20 @@
-.PHONY: install run debug clean lint lint-strict
+PYTHON ?= python3
+CONFIG ?= config.txt
+
+.PHONY: install run debug clean lint lint-strict build
 
 install:
-	python -m pip install -e . flake8 mypy
+	$(PYTHON) -m pip install flake8 mypy build
 
 run:
-	python a_maze_ing.py config.txt
+	$(PYTHON) a_maze_ing.py $(CONFIG)
 
 debug:
-	python -m pdb a_maze_ing.py config.txt
+	$(PYTHON) -m pdb a_maze_ing.py $(CONFIG)
+
+build:
+	$(PYTHON) -m build --wheel --outdir .
+	rm -rf build *.egg-info
 
 clean:
 	find . -type d \( -name __pycache__ -o -name .mypy_cache -o -name .pytest_cache \) -prune -exec rm -rf {} +

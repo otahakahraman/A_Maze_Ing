@@ -4,92 +4,158 @@
 
 ## Description
 
-A-Maze-ing generates a maze from a configuration file, writes it in hexadecimal wall-bit format, and displays it in an interactive terminal view. It supports perfect mazes and braided mazes with extra routes, a 42 pattern, and a shortest-path solution.
+A-Maze-ing reads a configuration file, generates a random (seed-reproducible)
+maze, writes it to a file in the subject's hexadecimal wall format and shows it
+in an interactive terminal view. Two modes are supported:
+
+- `PERFECT=True`: a perfect maze, exactly one path between entry and exit.
+- `PERFECT=False` (default): a Pac-Man-like board, fully connected, with many
+  independent loops and no dead-end at all (bonus), corners and centre open.
+
+Every maze contains a visible "42" made of fully closed cells (when the grid
+is at least 9x7) and never contains a 3x3 fully open area.
 
 ## Instructions
 
-Requirements: Python 3.10 or newer. The application has no third-party runtime dependencies.
-
-From the repository root, run:
+Requirements: Python 3.10+. No third-party runtime dependency.
 
 ```bash
-python a_maze_ing.py config.txt
+make install        # flake8, mypy, build (dev tools)
+make run            # python3 a_maze_ing.py config.txt
+make debug          # same, under pdb
+make lint           # flake8 + mypy (subject flags)
+make lint-strict    # flake8 + mypy --strict
+make build          # rebuild mazegen-1.0.0-py3-none-any.whl at the root
+make clean          # remove caches and build artefacts
 ```
 
-Use `--no-visualize` to generate and save the maze without opening the interactive view:
+Direct use:
 
 ```bash
-python a_maze_ing.py config.txt --no-visualize
+python3 a_maze_ing.py config.txt
+python3 a_maze_ing.py config.txt --no-visualize   # only write the file
 ```
 
-The visualizer accepts `s` to show or hide the solution, `c` to change wall color, and `q` to quit. The generated file is written to the path specified by `OUTPUT_FILE`.
+Interactive menu:
 
-Build the reusable `mazegen-*` wheel at the repository root with:
+| Key | Action |
+|-----|--------|
+| 1 | Re-generate a new maze (new random seed, output file rewritten) |
+| 2 | Show / hide the shortest path |
+| 3 | Rotate the wall colours |
+| 4 | Rotate the "42" colours |
+| 5 | Quit (Ctrl-C / Ctrl-D also quit cleanly) |
 
-```bash
-python -m pip install build
-python -m build --wheel --outdir .
-```
+Every error (missing file, bad syntax, bad value, impossible parameters,
+unwritable output) prints a clear message and exits with code 1, never a
+traceback.
 
-## Configuration
+## Configuration file
 
-The config file uses one `KEY=VALUE` setting per line. All settings are required:
+One `KEY=VALUE` per line, lines starting with `#` are comments.
 
 ```text
-WIDTH=11
-HEIGHT=21
+# A-Maze-ing default configuration
+WIDTH=20
+HEIGHT=15
+ENTRY=0,0
+EXIT=19,14
+OUTPUT_FILE=maze.txt
+PERFECT=False
 SEED=42
-ENTRY=(0,0)
-EXIT_COORD=(10,20)
-OUTPUT_FILE=masze.txt
-PERFECT=false
 ```
 
-- `WIDTH`, `HEIGHT`: maze dimensions in cells.
-- `SEED`: integer seed for repeatable generation.
-- `ENTRY`, `EXIT_COORD`: zero-based `(x,y)` cell coordinates, inside the grid and different from each other.
-- `OUTPUT_FILE`: destination filename for the generated maze.
-- `PERFECT`: `true` creates a maze with a unique route structure; `false` opens additional passages to add loops.
+| Key | Mandatory | Meaning |
+|-----|-----------|---------|
+| `WIDTH`, `HEIGHT` | yes | size in cells, 2 to 200 (3+ when `PERFECT=False`) |
+| `ENTRY`, `EXIT` | yes | `x,y` cells (`(x,y)` also accepted), inside the grid, different, not on the "42" |
+| `OUTPUT_FILE` | yes | output file path |
+| `PERFECT` | yes | `True` / `False` |
+| `SEED` | no | integer seed; same seed = same maze. Omitted = random |
 
-The 42 pattern is applied when the grid is large enough to contain it. For Pac-Man analysis, use a grid with clear space around the pattern (at least 9 by 7 in the tested layouts) and place the entry and exit on open cells.
+`EXIT_COORD` is accepted as an alias of `EXIT`. Unknown or duplicate keys are
+rejected.
+
+Output file: one hex digit per cell (bit 0 = N, 1 = E, 2 = S, 3 = W, 1 =
+closed), one row per line, an empty line, then entry, exit and the shortest
+path (`N/E/S/W`).
 
 ## Maze generation algorithm
 
-The generator uses randomized depth-first search with an explicit stack (iterative backtracking). It starts at the entry, chooses a random unvisited neighbour, removes the shared wall, and backtracks when it reaches a cell with no unvisited neighbours. A seeded random number generator makes a configuration reproducible. In non-perfect mode, additional walls are removed to create loops, then fully open 3 by 3 areas are scanned and one internal passage is closed in each detected area.
+1. The "42" cells are reserved as fully closed cells in the centre (the centre
+   cell itself stays open).
+2. Randomized depth-first search with an explicit stack (iterative
+   backtracker) carves a spanning tree from the entry: this is the perfect
+   maze.
+3. `PERFECT=False` only: *braiding*. For every dead-end, one closed wall is
+   opened (preferably toward another dead-end). Each opening creates a loop.
+   An opening is undone if it would create a 3x3 open area. On very small
+   grids extra walls are opened until there are at least two loops.
+4. Breadth-first search gives the shortest path.
 
-Depth-first backtracking is compact, easy to adapt to a grid, and naturally produces a connected maze with no loops before extra passages are added. Breadth-first search is used separately to find a shortest route from entry to exit.
+Why: the backtracker is short, easy to explain, always fully connected and
+gives long winding corridors; braiding turns it into a Pac-Man board with no
+dead-end while keeping corridors at most 2 cells wide. The provided
+`maze_analyzer.py` reports "PERFECT maze" for `PERFECT=True` and
+"Pac-Man-USABLE ... bonus-grade" with `--max-dead-ends 0` for `PERFECT=False`.
 
-## Reusable generator module
+## Reusable module (`mazegen`)
 
-The standalone module is [`mazegen.py`](mazegen.py) and is included in the pip-installable `mazegen-a-maze-ing` distribution. It has no project-specific imports or third-party runtime dependencies.
+`mazegen.py` is standalone (standard library only) and is packaged as
+`mazegen-1.0.0-py3-none-any.whl` at the repository root. Rebuild it from the
+sources in a virtualenv:
+
+```bash
+python3 -m venv venv && . venv/bin/activate
+pip install build
+python3 -m build --wheel --outdir .
+pip install mazegen-1.0.0-py3-none-any.whl
+```
+
+Usage:
 
 ```python
 from mazegen import MazeGenerator
 
-generator = MazeGenerator(width=20, height=15, seed=42)
-generator.generator(x=0, y=0, perfect=False)
+gen = MazeGenerator(width=20, height=15, seed=42)   # custom size and seed
+gen.generator(x=0, y=0, perfect=False)              # start cell, mode
 
-maze = generator.grid  # rows of integer wall masks
-solution = generator.find_short_path((0, 0), (19, 14))  # N/E/S/W string
+grid = gen.grid                     # list of rows of int wall masks
+print(gen.to_hex_lines())           # same grid as hex strings
+print(gen.pattern_cells)            # cells of the "42"
+path = gen.find_short_path((0, 0), (19, 14))        # "EESSE..." solution
 ```
 
-Change `width`, `height`, and `seed` to customize the maze. The grid is the in-memory structure, not the exported text file: each cell is an integer whose N/E/S/W wall bits are 1/2/4/8. The solution is a shortest route from entry to exit. `maze_generator/generator.py` re-exports the same class for the main application.
+Each `grid[y][x]` is an integer: bit 1 = North, 2 = East, 4 = South,
+8 = West, a set bit means a closed wall.
 
 ## Team and project management
 
-- **okahrama**: maze generation, 42 pattern, integration, and debugging.
+- **okahrama**: maze generation, 42 pattern, integration, debugging.
 - **btop**: configuration parsing and terminal visualization.
 
-We planned to build the project in stages: parse and validate configuration, generate and export a maze, then add visualization and validation. During development, we refined the 42 placement and added checks for Pac-Man playability and oversized open areas. Splitting parsing, generation, writing, and display into modules worked well. Future work could improve automated regression coverage across more sizes and seeds.
+Planning: parse/validate the configuration, generate and export a perfect
+maze, add the visualizer, then the 42 pattern and the Pac-Man mode. The
+Pac-Man rules (no 3x3 area, loops, few dead-ends) took longer than expected;
+replacing random wall removal by braiding solved them. Splitting parsing,
+generation, writing and display into modules worked well; more automated
+tests on many sizes and seeds could still be added.
 
-Tools used: Python, Git, the terminal, setuptools/build, and the maze analyzer during development.
+Tools: Python, Git, flake8, mypy, setuptools/build, the provided
+`maze_analyzer.py`.
 
-## Resources 
+## Resources
 
 - [Python documentation](https://docs.python.org/3/)
-- [Python `random` documentation](https://docs.python.org/3/library/random.html)
-- [Python `collections.deque` documentation](https://docs.python.org/3/library/collections.html#collections.deque)
-- [Depth-first search](https://en.wikipedia.org/wiki/Depth-first_search) and [breadth-first search](https://en.wikipedia.org/wiki/Breadth-first_search)
+- [Maze generation algorithms (Wikipedia)](https://en.wikipedia.org/wiki/Maze_generation_algorithm)
+- [Jamis Buck - Maze generation algorithm recap](https://weblog.jamisbuck.org/2011/2/7/maze-generation-algorithm-recap)
+- [Depth-first search](https://en.wikipedia.org/wiki/Depth-first_search),
+  [Breadth-first search](https://en.wikipedia.org/wiki/Breadth-first_search)
+- [Python packaging guide](https://packaging.python.org/en/latest/tutorials/packaging-projects/)
 
-## AI Usage
-ChatGPT/Codex and Claude AI were used to explain Python concepts, suggest and review debugging changes in configuration parsing, maze generation, output, and validation, and help draft this README. The team reviewed and integrated suggestions. AI did not replace the team's implementation decisions or final verification.
+### AI usage
+
+ChatGPT/Codex and Claude were used to explain Python concepts (dataclasses,
+type hints, packaging), to review the configuration parser, to suggest the
+braiding approach for the Pac-Man mode and to help write this README. Every
+suggestion was read, tested with `maze_analyzer.py` and adapted by the team.

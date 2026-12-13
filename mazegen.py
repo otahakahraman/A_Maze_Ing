@@ -1,249 +1,300 @@
-"""Standalone maze generator module for the A-Maze-ing project.
+"""Standalone, reusable maze generator (the ``mazegen`` package).
 
 Basic use::
 
     from mazegen import MazeGenerator
 
-    generator = MazeGenerator(width=20, height=15, seed=42)
-    generator.generator(x=0, y=0, perfect=False)
-    maze = generator.grid
-    solution = generator.find_short_path((0, 0), (19, 14))
+    gen = MazeGenerator(width=20, height=15, seed=42)
+    gen.generator(x=0, y=0, perfect=True)
+    grid = gen.grid                                 # list of rows of ints
+    path = gen.find_short_path((0, 0), (19, 14))    # e.g. "EESSWN..."
 
-``maze`` is a list of rows containing integer wall masks, not the exported
-hexadecimal text format. Bits 1, 2, 4, and 8 represent north, east, south,
-and west walls. ``solution`` is a string of N/E/S/W moves. Use different
-width, height, and seed values to customize the generated maze.
+Each cell of ``grid`` is an integer wall mask: bit 1 = North, 2 = East,
+4 = South, 8 = West. A set bit means the wall is closed. Cells equal to
+``0xF`` that belong to ``gen.pattern_cells`` draw the "42" pattern.
+
+``perfect=True`` builds a perfect maze (exactly one path between any two
+cells). ``perfect=False`` builds a braided, Pac-Man-like board: fully
+connected, with many loops and (almost) no dead-end. Neither mode ever
+leaves a 3x3 fully open area.
 """
 
 import random
 from collections import deque
+from typing import Dict, List, Optional, Set, Tuple
 
+Cell = Tuple[int, int]
 
+BIT: Dict[str, int] = {"N": 1, "E": 2, "S": 4, "W": 8}
+OPPOSITE: Dict[str, str] = {"N": "S", "E": "W", "W": "E", "S": "N"}
+DX_DY: Dict[str, Tuple[int, int]] = {
+    "N": (0, -1),
+    "S": (0, 1),
+    "E": (1, 0),
+    "W": (-1, 0),
+}
+ALL_WALLS: int = 0xF
 
-BIT={"N": 1, "E": 2, "S": 4, "W": 8}
-OPPOSITE={"N":"S", "E":"W", "W":"E", "S":"N"}
-DX_DY={"N":(0,-1), "S":(0,1), "E":(1,0), "W":(-1,0)}
-PATTERN_42 :list[list[int]]= [ [1,0,0,0,1,1,1],
-                               [1,0,0,0,0,0,1],
-                               [1,1,1,0,1,1,1], 
-                               [0,0,1,0,1,0,0],
-                               [0,0,1,0,1,1,1]]
+# 1 = fully closed cell. Drawn as "4" (left) and "2" (right).
+PATTERN_42: List[List[int]] = [
+    [1, 0, 0, 0, 1, 1, 1],
+    [1, 0, 0, 0, 0, 0, 1],
+    [1, 1, 1, 0, 1, 1, 1],
+    [0, 0, 1, 0, 1, 0, 0],
+    [0, 0, 1, 0, 1, 1, 1],
+]
+
 
 class MazeGenerator:
-    def __init__(self ,width :int ,height :int,seed :int) -> None:
-        self.height=height
-        self.width=width
-        self.grid: list[list[int]]=[[0xF for _ in range(width)] for _ in range( height)]
-        self.rng=random.Random(seed)
-        self.visited : list[list[bool]] = [[False for _ in range(width)] for _ in range (height)]
+    """Generate a maze on a ``width`` x ``height`` grid.
 
+    Args:
+        width: Number of columns (cells).
+        height: Number of rows (cells).
+        seed: Random seed; the same seed always gives the same maze.
+            ``None`` picks a random seed.
 
-    def get_neighbours(self,x1:int ,y1:int) -> list[tuple[int,int]]:
-        """Bulunduğu hücre ile komşu olan ve visit edilmemiş olan hücreleri döndürür."""
-        res=[]
-        for direction,(dx,dy)in DX_DY.items():
-            nx,ny=x1+dx,y1+dy
-            if ((0<=nx <=self.width-1) and (0<=ny <=self.height-1) and not self.visited[ny][nx]):
-                res.append((nx,ny))
+    Attributes:
+        grid: Rows of integer wall masks (see module docstring).
+        seed: The seed actually used.
+        pattern_cells: Cells used by the "42" pattern (empty if too small).
+    """
+
+    def __init__(self, width: int, height: int,
+                 seed: Optional[int] = None) -> None:
+        """Create an empty maze where every wall is closed."""
+        if width < 1 or height < 1:
+            raise ValueError("width and height must be positive")
+        self.width: int = width
+        self.height: int = height
+        self.seed: int = (seed if seed is not None
+                          else random.randrange(1 << 30))
+        self.rng: random.Random = random.Random(self.seed)
+        self.grid: List[List[int]] = [
+            [ALL_WALLS for _ in range(width)] for _ in range(height)
+        ]
+        self.visited: List[List[bool]] = [
+            [False for _ in range(width)] for _ in range(height)
+        ]
+        self.pattern_cells: Set[Cell] = set()
+
+    # ------------------------------------------------------------------ #
+    # Small helpers
+    # ------------------------------------------------------------------ #
+    def inside(self, x: int, y: int) -> bool:
+        """Return True if ``(x, y)`` is inside the grid."""
+        return 0 <= x < self.width and 0 <= y < self.height
+
+    def get_neighbours(self, x: int, y: int) -> List[Cell]:
+        """Return in-grid neighbours of ``(x, y)`` not visited yet."""
+        return [c for c in self.get_all_neighbours(x, y)
+                if not self.visited[c[1]][c[0]]]
+
+    def get_open_neighbours(self, x: int, y: int) -> List[Cell]:
+        """Return neighbours reachable from ``(x, y)`` (wall open)."""
+        res: List[Cell] = []
+        for direction, (dx, dy) in DX_DY.items():
+            nx, ny = x + dx, y + dy
+            if self.inside(nx, ny) and not self.grid[y][x] & BIT[direction]:
+                res.append((nx, ny))
         return res
 
-    def get_open_neighbours(self,x1:int ,y1:int) -> list[tuple[int,int]]:
-        """Bulunduğu hücre ile komşu hücre arasındaki duvarın açık olduğu komşuları döndürür."""
-        res=[]
-        for direction,(dx,dy) in DX_DY.items():
-            nx,ny=x1+dx,y1+dy
-            if ((0<=nx<=self.width-1 and 0<=ny<=self.height-1) and ((self.grid[y1][x1]& BIT[direction])==0)):
-                res.append((nx,ny))
-        return res
-    
-    def get_all_neighbours(self,x:int ,y:int) -> list[tuple[int,int]]:
-        """Bulunduğu hücre ile komşu olan tüm hücreleri döndürür."""
-        res=[]
-        for direction,(dx,dy)in DX_DY.items():
-            nx,ny=x+dx,y+dy
-            if ((0<=nx <=self.width-1) and (0<=ny <=self.height-1)):
-                res.append((nx,ny))
+    def get_all_neighbours(self, x: int, y: int) -> List[Cell]:
+        """Return every in-grid neighbour of ``(x, y)``."""
+        res: List[Cell] = []
+        for dx, dy in DX_DY.values():
+            if self.inside(x + dx, y + dy):
+                res.append((x + dx, y + dy))
         return res
 
-    def find_direction(self,x1 : int, y1: int , x2 : int, y2: int) -> str:
-        """Bulunduğu hücre ile komşu hücre arasındaki yönü döndürür. (N, S, E, W)"""
-        dx,dy=x2-x1,y2-y1
-        for direction,(ddx,ddy) in DX_DY.items():
-            if(ddx,ddy)==(dx,dy):
+    def find_direction(self, x1: int, y1: int, x2: int, y2: int) -> str:
+        """Return the letter (N/E/S/W) going from cell 1 to cell 2."""
+        for direction, delta in DX_DY.items():
+            if delta == (x2 - x1, y2 - y1):
                 return direction
-        raise ValueError(f"({x1},{y1}) ile ({x2},{y2}) komsu degil")
+        raise ValueError(f"({x1},{y1}) and ({x2},{y2}) are not neighbours")
 
-    def carve(self ,x1 : int, y1: int , x2 : int, y2: int) -> None:
-        """Labirentteki iki hücre arasındaki duvarı kaldırır ve böylece bir geçit oluşturur."""
+    def carve(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """Open the wall between two neighbouring cells (both sides)."""
+        direction = self.find_direction(x1, y1, x2, y2)
+        self.grid[y1][x1] &= ~BIT[direction]
+        self.grid[y2][x2] &= ~BIT[OPPOSITE[direction]]
 
-        direction=self.find_direction(x1,y1,x2,y2)
-        opposite=OPPOSITE[direction]
+    def add_wall(self, x1: int, y1: int, x2: int, y2: int) -> None:
+        """Close the wall between two neighbouring cells (both sides)."""
+        direction = self.find_direction(x1, y1, x2, y2)
+        self.grid[y1][x1] |= BIT[direction]
+        self.grid[y2][x2] |= BIT[OPPOSITE[direction]]
 
-        self.grid[y1][x1]&= ~BIT[direction]
-        self.grid[y2][x2]&= ~BIT[opposite]
+    # ------------------------------------------------------------------ #
+    # Generation
+    # ------------------------------------------------------------------ #
+    def apply_pattern(self) -> bool:
+        """Reserve the centred "42" cells as fully closed cells.
 
-    def generator(self,x: int, y: int,perfect: bool) -> None:
-        """fonksiyonların çalışmasını sağlar"""
+        Returns:
+            True if the pattern was placed, False if the grid is too small
+            (an error message is printed in that case).
+        """
+        p_h = len(PATTERN_42)
+        p_w = len(PATTERN_42[0])
+        # +2 keeps a free corridor around the pattern.
+        if self.width < p_w + 2 or self.height < p_h + 2:
+            print("Error: maze too small to draw the '42' pattern, "
+                  "pattern omitted.")
+            return False
+        # Offsets chosen so that the centre cell (w//2, h//2) stays open.
+        off_x = self.width // 2 - 3
+        off_y = self.height // 2 - (2 if self.height % 2 else 3)
+        for py in range(p_h):
+            for px in range(p_w):
+                if PATTERN_42[py][px]:
+                    gx, gy = off_x + px, off_y + py
+                    self.grid[gy][gx] = ALL_WALLS
+                    self.visited[gy][gx] = True
+                    self.pattern_cells.add((gx, gy))
+        return True
+
+    def generator(self, x: int = 0, y: int = 0,
+                  perfect: bool = True) -> None:
+        """Build the maze with an iterative randomized depth-first search.
+
+        Args:
+            x: Start column of the search (usually the entry).
+            y: Start row of the search.
+            perfect: True for a perfect maze, False for a braided
+                Pac-Man-like board.
+        """
         self.apply_pattern()
-        stack:list[tuple[int,int]]=[(x,y)]
-        self.visited[y][x]=True
-        while(stack):
-                cx,cy=stack[-1]
-                neigh=self.get_neighbours(cx,cy)
+        if (x, y) in self.pattern_cells:
+            raise ValueError(f"start cell ({x},{y}) is on the '42' pattern")
+        stack: List[Cell] = [(x, y)]
+        self.visited[y][x] = True
+        while stack:
+            cx, cy = stack[-1]
+            neigh = self.get_neighbours(cx, cy)
+            if neigh:
+                nx, ny = self.rng.choice(neigh)
+                self.carve(cx, cy, nx, ny)
+                self.visited[ny][nx] = True
+                stack.append((nx, ny))
+            else:
+                stack.pop()
+        if not perfect:
+            self.braid()
+            self.ensure_loops(2)
 
-                if(neigh):
-                    xn,yn=self.rng.choice(neigh)
-                    self.carve(cx,cy,xn,yn)
-                    self.visited[yn][xn]=True
-                    stack.append((xn,yn))
+    def dead_ends(self) -> List[Cell]:
+        """Return every non-pattern cell with exactly one opening."""
+        return [(x, y) for y in range(self.height) for x in range(self.width)
+                if (x, y) not in self.pattern_cells
+                and len(self.get_open_neighbours(x, y)) == 1]
+
+    def braid(self) -> None:
+        """Remove dead-ends by opening one extra wall per dead-end.
+
+        Each removal creates a loop. A wall is never opened if doing so
+        would create a 3x3 fully open area.
+        """
+        ends = self.dead_ends()
+        self.rng.shuffle(ends)
+        for x, y in ends:
+            if len(self.get_open_neighbours(x, y)) != 1:
+                continue        # already fixed by an earlier carve
+            opened = set(self.get_open_neighbours(x, y))
+            options = [c for c in self.get_all_neighbours(x, y)
+                       if c not in opened and c not in self.pattern_cells]
+            self.rng.shuffle(options)
+            # Joining two dead-ends together fixes both at once.
+            options.sort(key=lambda c: len(self.get_open_neighbours(*c)) != 1)
+            for nx, ny in options:
+                self.carve(x, y, nx, ny)
+                if self._open_3x3_near(x, y) or self._open_3x3_near(nx, ny):
+                    self.add_wall(x, y, nx, ny)     # undo, try another
                 else:
-                    stack.pop()
-        if not perfect :
-            try_again=self.width*self.height//2
-            for _ in range (try_again):
-                x1=self.rng.randrange(self.width)
-                y1=self.rng.randrange(self.height)
-                direct=self.rng.choice(list(BIT.keys()))
-                opposite=OPPOSITE[direct]
-                x2=x1+DX_DY[direct][0]
-                y2=y1+DX_DY[direct][1]
-                if not(0 <= x2 < self.width and 0 <= y2 < self.height):
-                    continue
-                if self.grid[y1][x1] == 0xF or self.grid[y2][x2] == 0xF:
-                    continue
-                if (self.grid[y1][x1]&BIT[direct]):
-                    self.grid[y1][x1]&= ~BIT[direct]
-                    self.grid[y2][x2]&= ~BIT[opposite]
-            self.count_open_neigh_and_carve()
-            self.fix_opens()
+                    break
 
-    def count_open_neigh_and_carve(self) -> None:
-        """Labirentteki köşe hücreleri bulur ve rastgele bir komşu ile duvarı kaldırır. Bu işlem, labirentin daha karmaşık ve ilginç hale gelmesini sağlar."""
-        corner_list:list[tuple[int,int]]=[]
-        for y in range(self.height):
-            for x in range(self.width):
-                if self.grid[y][x] == 0xF:
-                    continue
-                count=len(self.get_open_neighbours(x,y))
-                if count<2 :
-                    corner_list.append((x,y))
+    def count_loops(self) -> int:
+        """Return the number of independent loops (edges - cells + 1)."""
+        cells = self.width * self.height - len(self.pattern_cells)
+        edges = sum(len(self.get_open_neighbours(x, y))
+                    for y in range(self.height)
+                    for x in range(self.width)) // 2
+        return edges - cells + 1
 
-        while (len(corner_list)>2):
-            cx,cy = self.rng.choice(corner_list)
-            neigh = set(self.get_all_neighbours(cx,cy))
-            n_neight = neigh - set(self.get_open_neighbours(cx, cy))
-            n_neight = {c for c in n_neight if self.grid[c[1]][c[0]] != 0xF}
-            if not n_neight:
-                corner_list.remove((cx, cy))
-                continue
-            s_carve=self.rng.choice(list(n_neight))   
-            ccx,ccy=s_carve
+    def ensure_loops(self, minimum: int) -> None:
+        """Open random walls until the maze has ``minimum`` loops.
 
-            self.carve(cx,cy,ccx,ccy)
-            corner_list.remove((cx,cy))
+        Only needed on very small grids, where braiding alone can leave a
+        single ring. The 3x3 rule is still respected.
+        """
+        walls = [((x, y), (nx, ny))
+                 for y in range(self.height) for x in range(self.width)
+                 for nx, ny in self.get_all_neighbours(x, y)
+                 if (nx, ny) > (x, y)
+                 and (nx, ny) not in self.get_open_neighbours(x, y)
+                 and (x, y) not in self.pattern_cells
+                 and (nx, ny) not in self.pattern_cells]
+        self.rng.shuffle(walls)
+        for (x, y), (nx, ny) in walls:
+            if self.count_loops() >= minimum:
+                return
+            self.carve(x, y, nx, ny)
+            if self._open_3x3_near(x, y) or self._open_3x3_near(nx, ny):
+                self.add_wall(x, y, nx, ny)
 
-    def find_short_path(self,entry:tuple[int,int],uscite:tuple[int,int]) -> str:
-        """Labirentteki en kısa çözüm yolunu bulur."""
-        queue=deque([entry])  
-        visited_bfs={entry}
-        came_from:dict[tuple[int,int],tuple[int,int]]={}
-        while(queue):
-            current=queue.popleft()
-            if current==uscite:
+    def _open_3x3_near(self, x: int, y: int) -> bool:
+        """Return True if a 3x3 fully open block contains ``(x, y)``."""
+        for top in range(y - 2, y + 1):
+            for left in range(x - 2, x + 1):
+                if self._is_open_3x3(left, top):
+                    return True
+        return False
+
+    def _is_open_3x3(self, left: int, top: int) -> bool:
+        """Return True if the 3x3 block at ``(left, top)`` has no wall."""
+        if not (self.inside(left, top) and self.inside(left + 2, top + 2)):
+            return False
+        for row in range(top, top + 3):
+            for col in range(left, left + 3):
+                cell = self.grid[row][col]
+                if col < left + 2 and cell & BIT["E"]:
+                    return False
+                if row < top + 2 and cell & BIT["S"]:
+                    return False
+        return True
+
+    # ------------------------------------------------------------------ #
+    # Solution
+    # ------------------------------------------------------------------ #
+    def find_short_path(self, entry: Cell, exit_cell: Cell) -> str:
+        """Return the shortest path as a string of N/E/S/W moves (BFS).
+
+        Raises:
+            ValueError: If the exit cannot be reached from the entry.
+        """
+        queue: deque[Cell] = deque([entry])
+        came_from: Dict[Cell, Cell] = {}
+        seen: Set[Cell] = {entry}
+        while queue:
+            current = queue.popleft()
+            if current == exit_cell:
                 break
-            x,y=current
-            for neighbor in self.get_open_neighbours(x,y):
-                if neighbor not in visited_bfs:
-                    visited_bfs.add(neighbor)
-                    came_from[neighbor]=current
-                    queue.append(neighbor)
-        current=uscite
-        if uscite not in visited_bfs:
-            raise ValueError("Giriş ile çıkış arasında açık bir yol yok")
-        road=""   
+            for nxt in self.get_open_neighbours(*current):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    came_from[nxt] = current
+                    queue.append(nxt)
+        if exit_cell not in seen:
+            raise ValueError("no open path between entry and exit")
+        moves: List[str] = []
+        current = exit_cell
+        while current != entry:
+            before = came_from[current]
+            moves.append(self.find_direction(*before, *current))
+            current = before
+        return "".join(reversed(moves))
 
-        while(current!=entry):
-            before=came_from[current]
-            sx,sy=before
-            dx,dy=current
-            road=self.find_direction(sx,sy,dx,dy) +road
-            current=before
-        return road
-
-    def apply_pattern(self) -> None:
-        """Labirent üzerine '42' desenini uygular."""
-        pattern_height=len(PATTERN_42)
-        pattern_width=len(PATTERN_42[0])
-        if(self.width<pattern_width or self.height<pattern_height ):
-            print("Grid '42' desenine sigacak kadar buyuk degil, desen atlaniyor.")
-            return
-        
-        offset_y = (self.height-pattern_height)//2
-        offset_x = (self.width-pattern_width)//2
-        if self.width % 2 == 0:
-            offset_x += 1
-        for py in range(pattern_height):
-            for px in range(pattern_width):
-                if (PATTERN_42[py][px] == 1 ):
-                    gx=offset_x+px
-                    gy=offset_y+py
-                    self.grid[gy][gx]=0xF
-                    self.visited[gy][gx]=True
-
-                    
-
-
-    def add_wall(self,x1:int,y1:int,x2:int,y2:int) -> None:
-        """Labirentteki iki hücre arasına duvar ekler."""
-        direction=self.find_direction(x1,y1,x2,y2)
-        opposite=OPPOSITE[direction]
-        self.grid[y1][x1]|= BIT[direction]
-        self.grid[y2][x2]|= BIT[opposite]
-
-    def fix_opens(self) -> None:
-        """3x3'lük boş alan taraması yapar ve duvar atar."""
-        for y in range(self.height - 2):
-            for x in range(self.width - 2):
-                fully_open = True
-
-                for row in range(y, y + 3):
-                    for col in range(x, x + 2):
-                        if (self.grid[row][col] & BIT["E"] or
-                                self.grid[row][col + 1] & BIT["W"]):
-                            fully_open = False
-
-                for row in range(y, y + 2):
-                    for col in range(x, x + 3):
-                        if (self.grid[row][col] & BIT["S"] or
-                                self.grid[row + 1][col] & BIT["N"]):
-                            fully_open = False
-
-                if fully_open:
-                    self.add_wall(x + 1, y + 1, x + 2, y + 1)
-
-    def write_to_file(self, output_file: str, entry:tuple[int,int], uscite:tuple[int,int]) -> None:
-        """Labirenti ve çözüm yolunu belirtilen dosyaya yazar."""
-        with open(output_file,"w") as f:
-            for row in self.grid:
-                line="".join(f"{cell:x}" for cell in row)
-                f.write(line+"\n")
-            f.write("\n")  
-            f.write(f"{entry[0]},{entry[1]}\n{uscite[0]},{uscite[1]}\n")
-            f.write(self.find_short_path(entry,uscite))
-            f.write("\n") 
-
-    def control(self,entry:tuple[int,int] , uscite:tuple[int,int]) -> None:
-        """Giriş ve çıkış koordinatlarının geçerliliğini kontrol eder."""
-        entry_x=entry[0]
-        entry_y=entry[1]
-        uscite_x=uscite[0]
-        uscite_y=uscite[1]
-        if entry == uscite:
-            raise ValueError("Giriş ve çıkış aynı olamaz")
-
-        if(0>entry_x or entry_x>=self.width or 0>entry_y or entry_y>=self.height):
-            raise ValueError("Giriş koordinatları geçersiz!")
-        if(0>uscite_x or uscite_x>=self.width or 0>uscite_y or uscite_y>=self.height):
-            raise ValueError("Çıkış koordinatları geçersiz!")
-        if(self.grid[entry_y][entry_x] == 0xF or self.grid[uscite_y][uscite_x] == 0xF):
-            raise ValueError("Giriş ve çıkışlar pattern üzerinde olamaz!")
+    def to_hex_lines(self) -> List[str]:
+        """Return the grid as hexadecimal text lines (one per row)."""
+        return ["".join(f"{cell:x}" for cell in row) for row in self.grid]

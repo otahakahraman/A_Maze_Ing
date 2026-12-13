@@ -1,98 +1,152 @@
-""" okuma . parsing ve validating konfigüre """
-import ast
-from dataclasses import dataclass #datacalsses den dataclass ı çeker
-from typing import Tuple # pythonın tip belirleme kütüphanesinden tuple ı çeker
-# tuple birden fazla veriyi bir arada tutan ve içeriği sonradan değiştirilmeyen veri türü
+"""Read, parse and validate the ``KEY=VALUE`` configuration file."""
+
+from dataclasses import dataclass
+from typing import Dict, Optional, Tuple
+
+# Mandatory keys of the subject. EXIT_COORD is accepted as an alias of EXIT.
+REQUIRED_KEYS = ("WIDTH", "HEIGHT", "ENTRY", "EXIT", "OUTPUT_FILE",
+                 "PERFECT")
+OPTIONAL_KEYS = ("SEED",)
+ALIASES: Dict[str, str] = {"EXIT_COORD": "EXIT"}
+MAX_SIZE = 200      # keeps generation and terminal display reasonable
 
 
 class ConfigError(Exception):
-    pass
+    """Raised when the configuration file is missing or invalid."""
 
-@dataclass #Python'daki @dataclass dekoratörü, veri depolamak amacıyla oluşturulan sınıfların (class) yazımını basitleştirmek ve hızlandırmak için kullanılır. Python 3.7 ile gelen bu özellik, sınıflar için arka planda otomatik olarak __init__(), __repr__() ve __eq__() gibi özel (dunder) metotları tanımlar.
+
+@dataclass
 class MazeConfig:
+    """Validated settings used to generate one maze.
+
+    Attributes:
+        width: Number of columns.
+        height: Number of rows.
+        entry: Entry cell ``(x, y)``.
+        exit_coord: Exit cell ``(x, y)``.
+        output_file: Path of the hexadecimal output file.
+        perfect: True for a perfect maze, False for a Pac-Man board.
+        seed: Random seed, or None for a random maze.
+    """
+
     width: int
     height: int
-    seed: int
-    entry: Tuple[int,int]#başlangıç noktasını tutar iki tam sayı ve değiştirilemez
-    exit_coord: Tuple[int,int]# çıkıs noktası
-    output_file: str # labirentin yazılacağı dosyanın adını metin olarak saklar
-    perfect: bool #harita tipini belirler true haritada hiçbir alternatif yol ada veya döngü kestirme olmaz başlangıçtan çıkısa tek bir yol saptığın diğer yol mutlaka çıkmaz
-    #false varsayılan mod birbirine bağlanan birden fazla halka var çıkmaz sokak yok canavardan kaçan kişi köşeye sıkışmaz dolanıp çıkar
+    entry: Tuple[int, int]
+    exit_coord: Tuple[int, int]
+    output_file: str
+    perfect: bool
+    seed: Optional[int] = None
 
-"""buranın altında yazan şeyi chatgbt yazdı. sen orayı nasıl olduğunu öğren. gerekirse tekrar yaz"""
 
-def parse_config(file_path: str) -> MazeConfig:
-    values: dict[str, str] = {}
+def read_pairs(file_path: str) -> Dict[str, str]:
+    """Read the file and return its ``KEY -> VALUE`` pairs.
 
+    Empty lines and lines starting with ``#`` are ignored.
+
+    Raises:
+        ConfigError: On unreadable file, bad syntax or duplicate key.
+    """
+    values: Dict[str, str] = {}
     try:
         with open(file_path, encoding="utf-8") as config_file:
-            for line_number, line in enumerate(config_file, start=1):
-                line = line.strip()
+            for number, raw in enumerate(config_file, start=1):
+                line = raw.strip()
                 if not line or line.startswith("#"):
                     continue
                 if "=" not in line:
-                    raise ConfigError(f"{line_number}. satırda '=' eksik")
-                key, value = line.split("=", 1)
-                values[key.strip()] = value.strip()
-    except OSError as error:
-        raise ConfigError(f"Yapılandırma dosyası okunamadı: {error}") from error
+                    raise ConfigError(
+                        f"line {number}: expected KEY=VALUE, got '{line}'")
+                key, value = (part.strip() for part in line.split("=", 1))
+                key = ALIASES.get(key.upper(), key.upper())
+                if not key:
+                    raise ConfigError(f"line {number}: empty key")
+                if key in values:
+                    raise ConfigError(f"line {number}: duplicate key {key}")
+                values[key] = value
+    except FileNotFoundError as error:
+        raise ConfigError(f"config file not found: {file_path}") from error
+    except (OSError, UnicodeDecodeError) as error:
+        raise ConfigError(f"cannot read config file: {error}") from error
+    return values
 
-    required = {"WIDTH", "HEIGHT", "SEED", "ENTRY", "EXIT_COORD", "OUTPUT_FILE", "PERFECT"}
-    missing = required - values.keys()
+
+def parse_config(file_path: str) -> MazeConfig:
+    """Parse and validate the configuration file.
+
+    Args:
+        file_path: Path of the configuration file.
+
+    Returns:
+        A validated :class:`MazeConfig`.
+
+    Raises:
+        ConfigError: With a clear message for any invalid setting.
+    """
+    values = read_pairs(file_path)
+    missing = [key for key in REQUIRED_KEYS if key not in values]
     if missing:
-        raise ConfigError(f"Eksik ayarlar: {', '.join(sorted(missing))}")
+        raise ConfigError(f"missing mandatory key(s): {', '.join(missing)}")
+    unknown = set(values) - set(REQUIRED_KEYS) - set(OPTIONAL_KEYS)
+    if unknown:
+        raise ConfigError(f"unknown key(s): {', '.join(sorted(unknown))}")
 
-    try:
-        width = int(values["WIDTH"])
-        height = int(values["HEIGHT"])
-        seed = int(values["SEED"])
-        entry = _parse_coordinate(values["ENTRY"])
-        exit_coord = _parse_coordinate(values["EXIT_COORD"])
-        perfect = _parse_bool(values["PERFECT"])
-    except ValueError as error:
-        raise ConfigError(f"Geçersiz ayar değeri: {error}") from error
-
-    if width <= 0 or height <= 0:
-        raise ConfigError("WIDTH ve HEIGHT sıfırdan büyük olmalı")
-    if not _inside_grid(entry, width, height):
-        raise ConfigError("ENTRY grid sınırları dışında")
-    if not _inside_grid(exit_coord, width, height):
-        raise ConfigError("EXIT_COORD grid sınırları dışında")
+    width = _parse_int("WIDTH", values["WIDTH"])
+    height = _parse_int("HEIGHT", values["HEIGHT"])
+    if not (2 <= width <= MAX_SIZE and 2 <= height <= MAX_SIZE):
+        raise ConfigError(
+            f"WIDTH and HEIGHT must be between 2 and {MAX_SIZE}")
+    entry = _parse_coordinate("ENTRY", values["ENTRY"])
+    exit_coord = _parse_coordinate("EXIT", values["EXIT"])
+    for name, (x, y) in (("ENTRY", entry), ("EXIT", exit_coord)):
+        if not (0 <= x < width and 0 <= y < height):
+            raise ConfigError(
+                f"{name} ({x},{y}) is outside the {width}x{height} maze")
     if entry == exit_coord:
-        raise ConfigError("ENTRY ve EXIT_COORD aynı olamaz")
-    if not values["OUTPUT_FILE"]:
-        raise ConfigError("OUTPUT_FILE boş olamaz")
-
+        raise ConfigError("ENTRY and EXIT must be different cells")
+    output_file = values["OUTPUT_FILE"]
+    if not output_file:
+        raise ConfigError("OUTPUT_FILE must not be empty")
+    perfect = _parse_bool("PERFECT", values["PERFECT"])
+    if not perfect and (width < 3 or height < 3):
+        raise ConfigError("PERFECT=False needs at least a 3x3 maze to "
+                          "offer two independent routes")
+    seed: Optional[int] = None
+    if values.get("SEED"):
+        seed = _parse_int("SEED", values["SEED"])
     return MazeConfig(
         width=width,
         height=height,
-        seed=seed,
         entry=entry,
         exit_coord=exit_coord,
-        output_file=values["OUTPUT_FILE"],
+        output_file=output_file,
         perfect=perfect,
+        seed=seed,
     )
 
 
-def _parse_coordinate(value: str) -> Tuple[int, int]:
-    parsed = ast.literal_eval(value if value.startswith("(") else f"({value})")
-    if not isinstance(parsed, tuple) or len(parsed) != 2:
-        raise ValueError("koordinat iki elemanlı olmalı")
-    if not all(isinstance(item, int) for item in parsed):
-        raise ValueError("koordinat değerleri tam sayı olmalı")
-    return parsed
+def _parse_int(name: str, value: str) -> int:
+    """Convert ``value`` to int or raise a ConfigError naming the key."""
+    try:
+        return int(value)
+    except ValueError as error:
+        raise ConfigError(
+            f"{name} must be an integer, got '{value}'") from error
 
 
-def _parse_bool(value: str) -> bool:
-    normalized = value.lower()
-    if normalized == "true":
+def _parse_coordinate(name: str, value: str) -> Tuple[int, int]:
+    """Parse ``x,y`` (parentheses allowed) into a tuple of two ints."""
+    parts = value.strip().strip("()").split(",")
+    if len(parts) != 2:
+        raise ConfigError(f"{name} must look like x,y - got '{value}'")
+    return (_parse_int(name, parts[0].strip()),
+            _parse_int(name, parts[1].strip()))
+
+
+def _parse_bool(name: str, value: str) -> bool:
+    """Parse True/False (case-insensitive, also 1/0, yes/no)."""
+    normalized = value.strip().lower()
+    if normalized in ("true", "1", "yes"):
         return True
-    if normalized == "false":
+    if normalized in ("false", "0", "no"):
         return False
-    raise ValueError("PERFECT TRUE veya FALSE olmalı")
-
-
-def _inside_grid(coordinate: Tuple[int, int], width: int, height: int) -> bool:
-    x, y = coordinate
-    return 0 <= x < width and 0 <= y < height
-
+    raise ConfigError(f"{name} must be True or False, got '{value}'")
