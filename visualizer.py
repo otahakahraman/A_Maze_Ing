@@ -119,7 +119,7 @@ def interactive_loop(view: MazeView,
     message = ""
     while True:
         if sys.stdout.isatty():
-            print("\033[H\033[J", end="")     # clear screen, cursor home
+            print("\033[H\033[J", end="")
         print(render_maze(view, show_path, WALL_COLORS[wall_index],
                           PATTERN_COLORS[pattern_index]))
         print(f"\nseed: {view.seed}   path length: {len(view.path)}"

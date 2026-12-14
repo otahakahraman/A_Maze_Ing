@@ -71,6 +71,6 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         print("\nInterrupted.")
         sys.exit(130)
-    except Exception as error:      # last safety net: never a traceback
+    except Exception as error:
         print(f"Unexpected error: {error}", file=sys.stderr)
         sys.exit(1)

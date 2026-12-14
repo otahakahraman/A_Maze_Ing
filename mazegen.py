@@ -35,7 +35,6 @@ DX_DY: Dict[str, Tuple[int, int]] = {
 }
 ALL_WALLS: int = 0xF
 
-# 1 = fully closed cell. Drawn as "4" (left) and "2" (right).
 PATTERN_42: List[List[int]] = [
     [1, 0, 0, 0, 1, 1, 1],
     [1, 0, 0, 0, 0, 0, 1],
@@ -78,9 +77,6 @@ class MazeGenerator:
         ]
         self.pattern_cells: Set[Cell] = set()
 
-    # ------------------------------------------------------------------ #
-    # Small helpers
-    # ------------------------------------------------------------------ #
     def inside(self, x: int, y: int) -> bool:
         """Return True if ``(x, y)`` is inside the grid."""
         return 0 <= x < self.width and 0 <= y < self.height
@@ -126,9 +122,6 @@ class MazeGenerator:
         self.grid[y1][x1] |= BIT[direction]
         self.grid[y2][x2] |= BIT[OPPOSITE[direction]]
 
-    # ------------------------------------------------------------------ #
-    # Generation
-    # ------------------------------------------------------------------ #
     def apply_pattern(self) -> bool:
         """Reserve the centred "42" cells as fully closed cells.
 
@@ -138,12 +131,10 @@ class MazeGenerator:
         """
         p_h = len(PATTERN_42)
         p_w = len(PATTERN_42[0])
-        # +2 keeps a free corridor around the pattern.
         if self.width < p_w + 2 or self.height < p_h + 2:
             print("Error: maze too small to draw the '42' pattern, "
                   "pattern omitted.")
             return False
-        # Offsets chosen so that the centre cell (w//2, h//2) stays open.
         off_x = self.width // 2 - 3
         off_y = self.height // 2 - (2 if self.height % 2 else 3)
         for py in range(p_h):
@@ -200,17 +191,16 @@ class MazeGenerator:
         self.rng.shuffle(ends)
         for x, y in ends:
             if len(self.get_open_neighbours(x, y)) != 1:
-                continue        # already fixed by an earlier carve
+                continue
             opened = set(self.get_open_neighbours(x, y))
             options = [c for c in self.get_all_neighbours(x, y)
                        if c not in opened and c not in self.pattern_cells]
             self.rng.shuffle(options)
-            # Joining two dead-ends together fixes both at once.
             options.sort(key=lambda c: len(self.get_open_neighbours(*c)) != 1)
             for nx, ny in options:
                 self.carve(x, y, nx, ny)
                 if self._open_3x3_near(x, y) or self._open_3x3_near(nx, ny):
-                    self.add_wall(x, y, nx, ny)     # undo, try another
+                    self.add_wall(x, y, nx, ny)
                 else:
                     break
 
@@ -264,9 +254,6 @@ class MazeGenerator:
                     return False
         return True
 
-    # ------------------------------------------------------------------ #
-    # Solution
-    # ------------------------------------------------------------------ #
     def find_short_path(self, entry: Cell, exit_cell: Cell) -> str:
         """Return the shortest path as a string of N/E/S/W moves (BFS).
 

@@ -3,12 +3,11 @@
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
-# Mandatory keys of the subject. EXIT_COORD is accepted as an alias of EXIT.
 REQUIRED_KEYS = ("WIDTH", "HEIGHT", "ENTRY", "EXIT", "OUTPUT_FILE",
                  "PERFECT")
 OPTIONAL_KEYS = ("SEED",)
 ALIASES: Dict[str, str] = {"EXIT_COORD": "EXIT"}
-MAX_SIZE = 200      # keeps generation and terminal display reasonable
+MAX_SIZE = 200
 
 
 class ConfigError(Exception):
