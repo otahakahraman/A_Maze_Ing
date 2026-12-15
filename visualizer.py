@@ -117,11 +117,16 @@ def interactive_loop(view: MazeView,
     show_path = False
     wall_index = 0
     pattern_index = 0
+
     message = ""
+    if not view.pattern:
+        message = ("Error: maze too small to draw the '42' pattern, "
+                   "pattern omitted.")
+
     while True:
         if sys.stdout.isatty():
             os.system("clear")
-            print("\033[H\033[J", end="")
+
         print(render_maze(view, show_path, WALL_COLORS[wall_index],
                           PATTERN_COLORS[pattern_index]))
         print(f"\nseed: {view.seed}   path length: {len(view.path)}"
@@ -132,17 +137,24 @@ def interactive_loop(view: MazeView,
         print("3. Rotate the wall colours")
         print("4. Rotate the '42' colours")
         print("5. Quit")
+
         message = ""
+
         try:
             choice = input("Choice? (1-5): ").strip()
         except (KeyboardInterrupt, EOFError):
             print("\nBye!")
             return
+
         if choice == "1":
             try:
                 view = regenerate()
+                if not view.pattern:
+                    message = ("Error: maze too small to draw the '42' "
+                               "pattern, pattern omitted.")
             except (ValueError, OSError) as error:
                 message = f"Error: {error}"
+
         elif choice == "2":
             show_path = not show_path
         elif choice == "3":
