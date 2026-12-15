@@ -7,6 +7,7 @@ colour, 4 = change "42" colour, 5 = quit.
 import sys
 from dataclasses import dataclass, field
 from typing import Callable, List, Set, Tuple
+import os
 
 Cell = Tuple[int, int]
 
@@ -119,6 +120,7 @@ def interactive_loop(view: MazeView,
     message = ""
     while True:
         if sys.stdout.isatty():
+            os.system("clear")
             print("\033[H\033[J", end="")
         print(render_maze(view, show_path, WALL_COLORS[wall_index],
                           PATTERN_COLORS[pattern_index]))
